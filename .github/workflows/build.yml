@@ -1,0 +1,55 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Unpack project
+        run: |
+          mkdir src && unzip -q "$(ls *.zip | head -1)" -d src
+          echo "PROJ=$(dirname "$(find "$PWD/src" -name project.godot | head -1)")" >> $GITHUB_ENV
+      - name: Install Godot 4.3
+        run: |
+          cd $HOME
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+          unzip -q Godot_v4.3-stable_linux.x86_64.zip
+          mv Godot_v4.3-stable_linux.x86_64 godot
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
+          unzip -q Godot_v4.3-stable_export_templates.tpz
+          mkdir -p ~/.local/share/godot/export_templates/4.3.stable
+          mv templates/* ~/.local/share/godot/export_templates/4.3.stable/
+          keytool -genkeypair -keystore $HOME/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          mkdir -p ~/.config/godot
+          for f in editor_settings-4.tres editor_settings-4.3.tres; do
+            printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\nexport/android/debug_keystore = "%s/debug.keystore"\nexport/android/debug_keystore_user = "androiddebugkey"\nexport/android/debug_keystore_pass = "android"\n' "$ANDROID_SDK_ROOT" "$JAVA_HOME" "$HOME" > ~/.config/godot/$f
+          done
+      - name: Import and play-test
+        working-directory: ${{ env.PROJ }}
+        run: |
+          timeout -k 10 300 $HOME/godot --headless --editor --quit --path . || true
+          timeout -k 10 600 $HOME/godot --headless --path . --fixed-fps 60 -- --autotest 2>&1 | tee test.log || true
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script|Invalid call|Invalid access" test.log; then echo "::error::Script errors found - see lines above"; exit 1; fi
+          grep "AUTOTEST OK" test.log || { echo "::error::Self-test did not finish"; exit 1; }
+      - name: Export APK
+        working-directory: ${{ env.PROJ }}
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /home/runner/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          mkdir -p build
+          timeout -k 10 900 $HOME/godot --headless --path . --export-debug "Android" "$PWD/build/PitchRivals.apk" 2>&1 | tee export.log
+          test -f build/PitchRivals.apk || { echo "::error::Export failed - see log above"; exit 1; }
+          cp build/PitchRivals.apk "$GITHUB_WORKSPACE/PitchRivals.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PitchRivals-apk
+          path: PitchRivals.apk
